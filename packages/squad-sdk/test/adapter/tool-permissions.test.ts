@@ -47,6 +47,12 @@ describe('ToolExecutor — permission validation', () => {
 
     expect(result.resultType).toBe('denied');
     expect(result.error).toContain('Permission denied');
+    expect(result.toolTelemetry).toMatchObject({
+      eventType: 'tool:permission_denied',
+      toolName: 'write_denied',
+      toolCallId: 'call-perm-deny',
+      sessionId: 's-perm-deny',
+    });
     expect(events.map((event) => event.type)).toContain('tool:permission_denied');
   });
 
@@ -152,6 +158,12 @@ describe('ToolExecutor — permission validation', () => {
 
     expect(result.resultType).toBe('denied');
     expect(result.error).toContain('Scope violation');
+    expect(result.toolTelemetry).toMatchObject({
+      eventType: 'tool:permission_denied',
+      toolName: 'global_tool',
+      toolCallId: 'call-scope-deny',
+      sessionId: 's-scope-deny',
+    });
   });
 
   it('allows a session-scoped tool inside a session-scoped execution context', async () => {

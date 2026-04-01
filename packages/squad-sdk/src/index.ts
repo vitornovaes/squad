@@ -34,6 +34,7 @@ export * from './runtime/otel-init.js';
 export * from './runtime/otel-metrics.js';
 export * from './runtime/rework.js';
 export * from './adapter/tool-executor.js';
+export * from './adapter/mcp-config.js';
 export { getMeter, getTracer } from './runtime/otel.js';
 export { safeTimestamp } from './utils/safe-timestamp.js';
 export { EventBus as RuntimeEventBus } from './runtime/event-bus.js';

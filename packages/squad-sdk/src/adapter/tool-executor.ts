@@ -32,6 +32,17 @@ export interface ToolExecutionContext {
   hooks?: Pick<SquadSessionHooks, 'onPreToolUse' | 'onPostToolUse'>;
 }
 
+interface ToolExecutionTelemetry extends Record<string, unknown> {
+  eventType: ToolExecutionEvent['type'];
+  toolName: string;
+  toolCallId: string;
+  sessionId: string;
+  timestamp: number;
+  attempt?: number;
+  timeoutMs?: number;
+  reason?: string;
+}
+
 interface TimedAttemptSuccess {
   kind: 'success';
   value: unknown;
@@ -130,6 +141,11 @@ export class ToolExecutor {
           resultType: 'failure',
           textResultForLlm: '',
           error: `Tool ${tool.name} timed out after ${timeoutMs}ms.`,
+          toolTelemetry: this.createTelemetry('tool:timeout', tool, context, {
+            attempt,
+            timeoutMs,
+            reason: `Tool ${tool.name} timed out after ${timeoutMs}ms.`,
+          }),
         });
       }
 
@@ -150,6 +166,11 @@ export class ToolExecutor {
           resultType: 'failure',
           textResultForLlm: '',
           error: message,
+          toolTelemetry: this.createTelemetry('tool:failed', tool, context, {
+            attempt,
+            timeoutMs,
+            reason: message,
+          }),
         });
       }
 
@@ -171,6 +192,9 @@ export class ToolExecutor {
       resultType: 'failure',
       textResultForLlm: '',
       error: `Tool ${tool.name} failed unexpectedly.`,
+      toolTelemetry: this.createTelemetry('tool:failed', tool, context, {
+        reason: `Tool ${tool.name} failed unexpectedly.`,
+      }),
     };
   }
 
@@ -323,6 +347,31 @@ export class ToolExecutor {
       error: reason.startsWith('Permission denied') || reason.startsWith('Scope violation')
         ? reason
         : `Permission denied: ${reason}`,
+      toolTelemetry: this.createTelemetry('tool:permission_denied', tool, context, {
+        reason,
+      }),
+    };
+  }
+
+  private createTelemetry<TArgs>(
+    eventType: ToolExecutionEvent['type'],
+    tool: SquadTool<TArgs>,
+    context: ToolExecutionContext,
+    extras: {
+      attempt?: number;
+      timeoutMs?: number;
+      reason?: string;
+    } = {},
+  ): ToolExecutionTelemetry {
+    return {
+      eventType,
+      toolName: tool.name,
+      toolCallId: context.toolCallId,
+      sessionId: context.sessionId,
+      timestamp: Date.now(),
+      attempt: extras.attempt,
+      timeoutMs: extras.timeoutMs,
+      reason: extras.reason,
     };
   }
 

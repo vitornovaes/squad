@@ -14,6 +14,69 @@
 npm install @bradygaster/squad-sdk
 ```
 
+## Getting Started
+
+The fastest path is:
+
+1. Install the SDK
+2. Start with the `samples/hello-squad` sample for team bootstrapping
+3. Move to `samples/streaming-chat` for session and streaming patterns
+4. Use `samples/hook-governance` for production guardrails
+
+If you want the scenic route with fewer explosions, the full sample catalog lives in [`/samples`](../../samples/README.md).
+
+### Minimal client example
+
+```typescript
+import { SquadClient } from '@bradygaster/squad-sdk/client';
+
+const client = new SquadClient();
+await client.connect();
+
+const session = await client.createSession({
+  model: 'claude-sonnet-4.6',
+  streaming: true,
+});
+
+await client.sendMessage(session, { prompt: 'Summarize this repository in 3 bullets.' });
+await session.close();
+await client.disconnect();
+```
+
+### MCP config discovery
+
+Squad now exposes a small MCP discovery layer so SDK consumers can normalize config from repo, workspace, user, or override locations before passing it into a session.
+
+```typescript
+import { loadMcpConfig } from '@bradygaster/squad-sdk';
+
+const mcp = loadMcpConfig({ repoRoot: process.cwd() });
+
+if (mcp.warnings.length > 0) {
+  console.warn(mcp.warnings);
+}
+
+const session = await client.createSession({
+  mcpServers: mcp.mcpServers,
+});
+```
+
+### Client surface detection
+
+If your orchestration needs to adapt across CLI, VS Code, JetBrains, or GitHub web surfaces, use the client compatibility helpers instead of hardcoding assumptions.
+
+```typescript
+import { detectClientCapabilities } from '@bradygaster/squad-sdk/platform';
+
+const capabilities = detectClientCapabilities({
+  toolNames: ['runSubagent', 'read_file'],
+});
+
+if (capabilities.supportsRunSubagent) {
+  // VS Code / JetBrains style spawning path
+}
+```
+
 ---
 
 ## What Makes This Different

@@ -14,6 +14,8 @@ export { getAvailableWorkItemTypes, validateWorkItemType } from './azure-devops.
 export { PlannerAdapter, mapPlannerTaskToWorkItem } from './planner.js';
 export { getRalphScanCommands } from './ralph-commands.js';
 export type { RalphCommands } from './ralph-commands.js';
+export type { ClientSurface, ClientCapabilities, ClientDetectionOptions } from './client-compatibility.js';
+export { detectClientSurface, getClientCapabilities, detectClientCapabilities } from './client-compatibility.js';
 export { FileLogCommunicationAdapter } from './comms-file-log.js';
 export { GitHubDiscussionsCommunicationAdapter } from './comms-github-discussions.js';
 export { ADODiscussionCommunicationAdapter } from './comms-ado-discussions.js';

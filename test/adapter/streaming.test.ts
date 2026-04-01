@@ -85,4 +85,30 @@ describe('adapter streaming completion', () => {
     expect(session._listenerCount('message_delta')).toBe(0);
     expect(session._listenerCount('usage')).toBe(0);
   });
+
+  it('treats assistant_error as a terminal event and still cleans up listeners', async () => {
+    const client = new SquadClient({ autoStart: false });
+    const session = createStreamingSession(10);
+
+    session.sendMessage = vi.fn(async () => {
+      setTimeout(() => {
+        session._emit('message_delta', {
+          type: 'message_delta',
+          messageId: 'msg-err',
+          deltaContent: 'partial',
+        });
+        session._emit('assistant_error', {
+          type: 'assistant_error',
+          message: 'stream broke mid-flight',
+          retryable: true,
+        });
+      }, 10);
+    });
+
+    await client.sendMessage(session, { prompt: 'break the stream please' });
+
+    expect(session.sendMessage).toHaveBeenCalledWith({ prompt: 'break the stream please' });
+    expect(session._listenerCount('message_delta')).toBe(0);
+    expect(session._listenerCount('assistant_error')).toBe(0);
+  });
 });

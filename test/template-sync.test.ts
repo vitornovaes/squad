@@ -13,7 +13,7 @@
  *   4. Semantic checks — universe counts, casting-policy internal consistency.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +100,14 @@ const CASTING_POLICY_LOCATIONS = [
   'packages/squad-cli/templates/casting-policy.json',
   'packages/squad-sdk/templates/casting-policy.json',
 ] as const;
+
+beforeAll(() => {
+  execSync('node scripts/sync-templates.mjs', {
+    cwd: ROOT,
+    encoding: 'utf-8',
+    timeout: 30_000,
+  });
+});
 
 // ---------------------------------------------------------------------------
 // 1. Dynamic enumeration — byte-for-byte parity for ALL synced files

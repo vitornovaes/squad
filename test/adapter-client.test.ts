@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { SquadClient, type SquadClientOptions } from '@bradygaster/squad-sdk/client';
+import { SquadClient, type SquadClientOptions, type SquadTool } from '@bradygaster/squad-sdk/client';
 import { CopilotClient } from '@github/copilot-sdk';
 
 // Mock CopilotClient
@@ -343,6 +343,127 @@ describe('SquadClient — Session CRUD', () => {
 
     expect(client.isConnected()).toBe(true);
     expect(session.sessionId).toBe('session-1');
+  });
+
+  it('should reject permission-gated tools before session creation when no permission handler is configured', async () => {
+    const client = new SquadClient();
+    await client.connect();
+
+    const tool: SquadTool = {
+      name: 'guarded_read',
+      requiredPermission: 'read',
+      handler: async () => 'never-runs',
+    };
+
+    await expect(client.createSession({ tools: [tool] })).rejects.toThrow('onPermissionRequest handler is required');
+
+    const MockedCopilotClient = CopilotClient as unknown as ReturnType<typeof vi.fn>;
+    const instance = MockedCopilotClient.mock.results[0].value;
+    expect(instance.createSession).not.toHaveBeenCalled();
+  });
+
+  it('should wrap session tools with permission checks and timeout protection before handing them to the SDK', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const client = new SquadClient();
+      await client.connect();
+
+      const permissionHandler = vi.fn().mockReturnValue({ kind: 'approved' });
+      const originalHandler = vi.fn(async () => await new Promise(() => undefined));
+      const tool: SquadTool = {
+        name: 'timed_guarded_tool',
+        requiredPermission: 'read',
+        timeoutMs: 25,
+        handler: originalHandler,
+      };
+
+      await client.createSession({
+        tools: [tool],
+        onPermissionRequest: permissionHandler,
+      });
+
+      const MockedCopilotClient = CopilotClient as unknown as ReturnType<typeof vi.fn>;
+      const instance = MockedCopilotClient.mock.results[0].value;
+      const sdkConfig = instance.createSession.mock.calls.at(-1)?.[0] as { tools?: SquadTool[] };
+      const wrappedTool = sdkConfig.tools?.[0];
+
+      expect(wrappedTool).toBeDefined();
+      expect(wrappedTool?.handler).not.toBe(tool.handler);
+
+      let settledResult: unknown;
+      void Promise.resolve(wrappedTool?.handler({}, {
+        sessionId: 'session-1',
+        toolCallId: 'call-1',
+        toolName: 'timed_guarded_tool',
+        arguments: {},
+      })).then((value) => {
+        settledResult = value;
+      });
+
+      await vi.advanceTimersByTimeAsync(25);
+      await vi.runAllTimersAsync();
+
+      expect(permissionHandler).toHaveBeenCalledTimes(1);
+      expect(originalHandler).toHaveBeenCalledTimes(1);
+      expect(settledResult).toMatchObject({
+        resultType: 'failure',
+        error: expect.stringContaining('timed out after 25ms'),
+        toolTelemetry: expect.objectContaining({
+          eventType: 'tool:timeout',
+          timeoutMs: 25,
+        }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('should use the Squad default 15s timeout for wrapped tools that omit timeoutMs', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const client = new SquadClient();
+      await client.connect();
+
+      const tool: SquadTool = {
+        name: 'default_timed_tool',
+        handler: async () => await new Promise(() => undefined),
+      };
+
+      await client.createSession({
+        tools: [tool],
+      });
+
+      const MockedCopilotClient = CopilotClient as unknown as ReturnType<typeof vi.fn>;
+      const instance = MockedCopilotClient.mock.results[0].value;
+      const sdkConfig = instance.createSession.mock.calls.at(-1)?.[0] as { tools?: SquadTool[] };
+      const wrappedTool = sdkConfig.tools?.[0];
+
+      let settledResult: unknown;
+      void Promise.resolve(wrappedTool?.handler({}, {
+        sessionId: 'session-1',
+        toolCallId: 'call-default-timeout',
+        toolName: 'default_timed_tool',
+        arguments: {},
+      })).then((value) => {
+        settledResult = value;
+      });
+
+      await vi.advanceTimersByTimeAsync(15000);
+      await vi.runAllTimersAsync();
+
+      expect(settledResult).toMatchObject({
+        resultType: 'failure',
+        error: expect.stringContaining('timed out after 15000ms'),
+        toolTelemetry: expect.objectContaining({
+          eventType: 'tool:timeout',
+          timeoutMs: 15000,
+        }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should throw when creating session without connection and autoStart disabled', async () => {

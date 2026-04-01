@@ -48,6 +48,20 @@ export interface BenchmarkReport {
   timestamp: string;
 }
 
+export interface BenchmarkThreshold {
+  avgMs?: number;
+  maxMs?: number;
+  p95Ms?: number;
+  p99Ms?: number;
+}
+
+export interface BenchmarkRegression {
+  name: string;
+  metric: 'avg' | 'max' | 'p95' | 'p99';
+  actual: number;
+  threshold: number;
+}
+
 /**
  * An async operation that can be benchmarked.
  */
@@ -288,6 +302,38 @@ export class BenchmarkSuite {
     const serialized = JSON.stringify(bundle);
     JSON.parse(serialized);
   }
+}
+
+export function evaluateBenchmarkThresholds(
+  results: BenchmarkResult[],
+  thresholds: Record<string, BenchmarkThreshold>,
+): BenchmarkRegression[] {
+  const regressions: BenchmarkRegression[] = [];
+
+  for (const result of results) {
+    const threshold = thresholds[result.name];
+    if (!threshold) {
+      continue;
+    }
+
+    if (typeof threshold.avgMs === 'number' && result.avg > threshold.avgMs) {
+      regressions.push({ name: result.name, metric: 'avg', actual: result.avg, threshold: threshold.avgMs });
+    }
+
+    if (typeof threshold.maxMs === 'number' && result.max > threshold.maxMs) {
+      regressions.push({ name: result.name, metric: 'max', actual: result.max, threshold: threshold.maxMs });
+    }
+
+    if (typeof threshold.p95Ms === 'number' && result.p95 > threshold.p95Ms) {
+      regressions.push({ name: result.name, metric: 'p95', actual: result.p95, threshold: threshold.p95Ms });
+    }
+
+    if (typeof threshold.p99Ms === 'number' && result.p99 > threshold.p99Ms) {
+      regressions.push({ name: result.name, metric: 'p99', actual: result.p99, threshold: threshold.p99Ms });
+    }
+  }
+
+  return regressions;
 }
 
 // ============================================================================

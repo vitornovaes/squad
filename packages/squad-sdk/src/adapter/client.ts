@@ -12,9 +12,11 @@ import type { SessionEvent, SessionEventType } from "@github/copilot-sdk";
 import { trace, SpanStatusCode } from '../runtime/otel-api.js';
 import { recordSessionCreated, recordSessionClosed, recordSessionError, recordTokenUsage } from '../runtime/otel-metrics.js';
 import { estimateCost } from '../config/models.js';
+import { TIMEOUTS } from '../runtime/constants.js';
 import type { EventBus } from '../runtime/event-bus.js';
 import type { UsageEvent } from '../runtime/streaming.js';
 import { StreamingPipeline } from './streaming.js';
+import { ToolExecutor } from './tool-executor.js';
 import type { 
   SquadSessionConfig, 
   SquadSession,
@@ -560,10 +562,11 @@ export class SquadClient {
       }
 
       this.ensureSessionCapacity();
+      const preparedConfig = this.prepareSessionConfig(config);
 
       try {
         // Cast config to handle SDK version differences in SessionConfig type
-        const session = await this.client.createSession(config as Parameters<typeof this.client.createSession>[0]);
+        const session = await this.client.createSession(preparedConfig as Parameters<typeof this.client.createSession>[0]);
         const result = this.registerSession(session);
         if (result.sessionId) {
           span.setAttribute('session.id', result.sessionId);
@@ -639,10 +642,11 @@ export class SquadClient {
       }
 
       this.ensureSessionCapacity();
+      const preparedConfig = this.prepareSessionConfig(config);
 
       try {
         // Cast config to handle SDK version differences in ResumeSessionConfig type
-        const session = await this.client.resumeSession(sessionId, config as Parameters<typeof this.client.resumeSession>[1]);
+        const session = await this.client.resumeSession(sessionId, preparedConfig as Parameters<typeof this.client.resumeSession>[1]);
         return this.registerSession(session);
       } catch (error) {
         if (this.shouldAttemptReconnect(error)) {
@@ -1102,6 +1106,45 @@ export class SquadClient {
     });
     this.activeSessions.set(adapter.sessionId, adapter);
     return adapter;
+  }
+
+  private validateToolPermissions(config: SquadSessionConfig): void {
+    if (!config.tools?.some((tool) => tool.requiredPermission) || config.onPermissionRequest) {
+      return;
+    }
+
+    throw new Error(
+      'Session creation failed: an onPermissionRequest handler is required. ' +
+      'Pass { onPermissionRequest: () => ({ kind: "approved" }) } in your session config ' +
+      'to approve all permissions, or provide a custom handler.'
+    );
+  }
+
+  private prepareSessionConfig(config: SquadSessionConfig): SquadSessionConfig {
+    this.validateToolPermissions(config);
+
+    if (!config.tools?.length) {
+      return config;
+    }
+
+    const toolExecutor = new ToolExecutor({
+      defaultTimeoutMs: TIMEOUTS.TOOL_EXECUTION_MS,
+    });
+
+    return {
+      ...config,
+      tools: config.tools.map((tool) => ({
+        ...tool,
+        handler: async (args, invocation) => await toolExecutor.executeTool(tool, args, {
+          sessionId: invocation.sessionId,
+          toolCallId: invocation.toolCallId,
+          cwd: config.workingDirectory ?? this.options.cwd,
+          scope: tool.scope ?? 'session',
+          onPermissionRequest: config.onPermissionRequest,
+          hooks: config.hooks,
+        }),
+      })),
+    };
   }
 
   private releaseTrackedSession(sessionId: string, closeSession: boolean): void {

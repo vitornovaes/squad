@@ -10,6 +10,19 @@ Complete reference for `@bradygaster/squad-sdk` — the programmatic API for Squ
 npm install @bradygaster/squad-sdk
 ```
 
+---
+
+## Getting Started
+
+The recommended learning path for the SDK is:
+
+1. `samples/hello-squad` — create a team and onboard agents
+2. `samples/streaming-chat` — real-time session routing and deltas
+3. `samples/hook-governance` — production-safe hooks and review gates
+4. `samples/cost-aware-router` — budgeting and model-tier routing
+
+The full sample catalog is documented in `samples/README.md` in the repository.
+
 All imports work from the barrel export:
 
 ```typescript
@@ -97,6 +110,39 @@ interface AgentConfig {
   model?: string;
   tools?: string[];
   status?: 'active' | 'inactive';
+}
+```
+
+### MCP Config Discovery
+
+Normalize MCP server configuration from repo, workspace, user, or explicit override locations before creating sessions.
+
+```typescript
+import { loadMcpConfig } from '@bradygaster/squad-sdk';
+
+const mcp = loadMcpConfig({ repoRoot: process.cwd() });
+
+console.log(mcp.path);      // which config won precedence
+console.log(mcp.warnings);  // invalid JSON or bad server entries
+
+const session = await client.createSession({
+  mcpServers: mcp.mcpServers,
+});
+```
+
+### Client Compatibility Detection
+
+Detect whether you're running on CLI, VS Code, JetBrains, or GitHub web and branch behavior accordingly.
+
+```typescript
+import { detectClientCapabilities } from '@bradygaster/squad-sdk/platform';
+
+const capabilities = detectClientCapabilities({
+  toolNames: ['task', 'read_file'],
+});
+
+if (capabilities.supportsTaskTool) {
+  console.log('CLI surface detected');
 }
 ```
 

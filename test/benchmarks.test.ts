@@ -4,9 +4,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   BenchmarkSuite,
+  evaluateBenchmarkThresholds,
   percentile,
   measureIterations,
   formatBenchmarkReport,
+  type BenchmarkThreshold,
   type BenchmarkResult,
   type BenchmarkReport,
   type TimingResult,
@@ -235,5 +237,34 @@ describe('formatBenchmarkReport', () => {
     ];
     const output = formatBenchmarkReport(results);
     expect(output).toContain('─');
+  });
+});
+
+describe('evaluateBenchmarkThresholds', () => {
+  it('returns no regressions when all metrics are within thresholds', () => {
+    const results: BenchmarkResult[] = [
+      { name: 'routing', iterations: 10, avg: 5, min: 3, max: 8, p95: 7, p99: 8 },
+    ];
+    const thresholds: Record<string, BenchmarkThreshold> = {
+      routing: { avgMs: 10, maxMs: 12, p95Ms: 9, p99Ms: 10 },
+    };
+
+    expect(evaluateBenchmarkThresholds(results, thresholds)).toEqual([]);
+  });
+
+  it('reports every exceeded metric for a benchmark', () => {
+    const results: BenchmarkResult[] = [
+      { name: 'streaming', iterations: 20, avg: 120, min: 80, max: 250, p95: 180, p99: 220 },
+    ];
+    const thresholds: Record<string, BenchmarkThreshold> = {
+      streaming: { avgMs: 100, maxMs: 200, p95Ms: 150, p99Ms: 200 },
+    };
+
+    expect(evaluateBenchmarkThresholds(results, thresholds)).toEqual([
+      { name: 'streaming', metric: 'avg', actual: 120, threshold: 100 },
+      { name: 'streaming', metric: 'max', actual: 250, threshold: 200 },
+      { name: 'streaming', metric: 'p95', actual: 180, threshold: 150 },
+      { name: 'streaming', metric: 'p99', actual: 220, threshold: 200 },
+    ]);
   });
 });

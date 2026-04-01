@@ -85,6 +85,14 @@ describe('ToolExecutor — timeout handling', () => {
 
     expect(result.resultType).toBe('failure');
     expect(result.error).toContain('timed out after 120ms');
+    expect(result.toolTelemetry).toMatchObject({
+      eventType: 'tool:timeout',
+      toolName: 'hang_forever',
+      toolCallId: 'call-timeout',
+      sessionId: 's-timeout',
+      timeoutMs: 120,
+      attempt: 1,
+    });
     expect(events.map((event) => event.type)).toEqual(['tool:started', 'tool:timeout']);
     const timeoutEvent = events.find((event) => event.type === 'tool:timeout');
     expect(timeoutEvent).toMatchObject({
@@ -111,6 +119,11 @@ describe('ToolExecutor — timeout handling', () => {
 
     expect(result.resultType).toBe('failure');
     expect(result.error).toContain('timed out after 75ms');
+    expect(result.toolTelemetry).toMatchObject({
+      eventType: 'tool:timeout',
+      toolName: 'default_timeout_tool',
+      timeoutMs: 75,
+    });
   });
 
   it('retries once after a timeout and succeeds on the next attempt', async () => {
