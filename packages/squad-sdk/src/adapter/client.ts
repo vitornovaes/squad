@@ -65,11 +65,15 @@ class CopilotSessionAdapter implements SquadSession {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly inner: any;
-  private readonly unsubscribers = new Map<SquadSessionEventHandler, Map<string, () => void>>();
+  private readonly unsubscribers = new WeakMap<SquadSessionEventHandler, Map<string, () => void>>();
+  private readonly activeUnsubscribers = new Set<() => void>();
+  private readonly onClose?: (sessionId: string) => void;
+  private closed = false;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  constructor(copilotSession: any) {
+  constructor(copilotSession: any, onClose?: (sessionId: string) => void) {
     this.inner = copilotSession;
+    this.onClose = onClose;
   }
 
   get sessionId(): string {
@@ -118,6 +122,7 @@ class CopilotSessionAdapter implements SquadSession {
       this.unsubscribers.set(handler, new Map());
     }
     this.unsubscribers.get(handler)!.set(eventType, unsubscribe);
+    this.activeUnsubscribers.add(unsubscribe);
   }
 
   off(eventType: SquadSessionEventType, handler: SquadSessionEventHandler): void {
@@ -127,6 +132,7 @@ class CopilotSessionAdapter implements SquadSession {
       if (unsubscribe) {
         unsubscribe();
         handlerMap.delete(eventType);
+        this.activeUnsubscribers.delete(unsubscribe);
       }
       if (handlerMap.size === 0) {
         this.unsubscribers.delete(handler);
@@ -135,8 +141,29 @@ class CopilotSessionAdapter implements SquadSession {
   }
 
   async close(): Promise<void> {
-    await this.inner.destroy();
-    this.unsubscribers.clear();
+    if (this.closed) {
+      return;
+    }
+
+    this.closed = true;
+
+    try {
+      this.releaseListeners();
+      await this.inner.destroy();
+    } finally {
+      this.onClose?.(this.sessionId);
+    }
+  }
+
+  releaseListeners(): void {
+    for (const unsubscribe of this.activeUnsubscribers) {
+      try {
+        unsubscribe();
+      } catch {
+        // Listener cleanup must not prevent session teardown.
+      }
+    }
+    this.activeUnsubscribers.clear();
   }
 }
 
@@ -239,6 +266,13 @@ export interface SquadClientOptions {
    * @default 1000
    */
   reconnectDelayMs?: number;
+
+  /**
+   * Maximum number of active sessions the adapter will keep open at once.
+   * Creating or resuming beyond this limit throws until capacity is freed.
+   * @default Infinity
+   */
+  maxConcurrentSessions?: number;
 }
 
 /**
@@ -278,6 +312,7 @@ export class SquadClient {
     eventBus?: EventBus;
   };
   private manualDisconnect: boolean = false;
+  private readonly activeSessions = new Map<string, CopilotSessionAdapter>();
 
   /**
    * Creates a new SquadClient instance.
@@ -302,6 +337,7 @@ export class SquadClient {
       maxReconnectAttempts: options.maxReconnectAttempts ?? 3,
       reconnectDelayMs: options.reconnectDelayMs ?? 1000,
       eventBus: options.eventBus,
+      maxConcurrentSessions: options.maxConcurrentSessions ?? Number.POSITIVE_INFINITY,
     };
 
     this.client = new CopilotClient({
@@ -413,12 +449,13 @@ export class SquadClient {
         this.reconnectTimer = null;
       }
 
+      const cleanupErrors = await this.disposeTrackedSessions();
       const errors = await this.client.stop();
       this.state = "disconnected";
       this.reconnectAttempts = 0;
       this.connectPromise = null;
 
-      return errors;
+      return [...cleanupErrors, ...errors];
     } catch (err) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : String(err) });
       span.recordException(err instanceof Error ? err : new Error(String(err)));
@@ -440,6 +477,7 @@ export class SquadClient {
       this.reconnectTimer = null;
     }
 
+    await this.disposeTrackedSessions();
     await this.client.forceStop();
     this.state = "disconnected";
     this.reconnectAttempts = 0;
@@ -467,10 +505,12 @@ export class SquadClient {
         throw new Error("Client not connected. Call connect() first.");
       }
 
+      this.ensureSessionCapacity();
+
       try {
         // Cast config to handle SDK version differences in SessionConfig type
         const session = await this.client.createSession(config as Parameters<typeof this.client.createSession>[0]);
-        const result = new CopilotSessionAdapter(session);
+        const result = this.registerSession(session);
         if (result.sessionId) {
           span.setAttribute('session.id', result.sessionId);
         }
@@ -544,10 +584,12 @@ export class SquadClient {
         throw new Error("Client not connected. Call connect() first.");
       }
 
+      this.ensureSessionCapacity();
+
       try {
         // Cast config to handle SDK version differences in ResumeSessionConfig type
         const session = await this.client.resumeSession(sessionId, config as Parameters<typeof this.client.resumeSession>[1]);
-        return new CopilotSessionAdapter(session);
+        return this.registerSession(session);
       } catch (error) {
         if (this.shouldAttemptReconnect(error)) {
           await this.attemptReconnection();
@@ -614,6 +656,7 @@ export class SquadClient {
       }
 
       try {
+        this.releaseTrackedSession(sessionId, false);
         await this.client.deleteSession(sessionId);
         recordSessionClosed();
       } catch (error) {
@@ -996,5 +1039,50 @@ export class SquadClient {
         `Reconnection attempt ${this.reconnectAttempts} failed: ${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+
+  private ensureSessionCapacity(): void {
+    if (this.activeSessions.size >= this.options.maxConcurrentSessions) {
+      throw new Error(`Session pool at capacity (${this.options.maxConcurrentSessions})`);
+    }
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private registerSession(session: any): CopilotSessionAdapter {
+    const adapter = new CopilotSessionAdapter(session, (sessionId) => {
+      this.activeSessions.delete(sessionId);
+    });
+    this.activeSessions.set(adapter.sessionId, adapter);
+    return adapter;
+  }
+
+  private releaseTrackedSession(sessionId: string, closeSession: boolean): void {
+    const session = this.activeSessions.get(sessionId);
+    if (!session) {
+      return;
+    }
+
+    this.activeSessions.delete(sessionId);
+    session.releaseListeners();
+    if (closeSession) {
+      void session.close();
+    }
+  }
+
+  private async disposeTrackedSessions(): Promise<Error[]> {
+    const sessions = Array.from(this.activeSessions.values());
+    this.activeSessions.clear();
+
+    const results = await Promise.allSettled(sessions.map(async (session) => {
+      await session.close();
+      recordSessionClosed();
+    }));
+
+    return results.flatMap((result) => {
+      if (result.status === 'fulfilled') {
+        return [];
+      }
+      return [result.reason instanceof Error ? result.reason : new Error(String(result.reason))];
+    });
   }
 }
