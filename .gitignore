@@ -11,6 +11,12 @@ coverage/
 .squad/decisions/inbox/
 .squad/sessions/
 .squad/config.json
+# Squad: ALLOW tracking of permanent artifacts (plans, audit reports, agents/)
+!.squad/plans/
+!.squad/audit-reports/
+!.squad/agents/
+!.squad/decisions/*.md
+!.squad/identity/
 # Test temp dirs (created in cwd by vitest tests, cleaned in afterEach)
 .test-*
 # Docs site generated files
