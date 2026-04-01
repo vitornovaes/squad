@@ -7,12 +7,14 @@
  * @module adapter/client
  */
 
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient, CopilotSession } from "@github/copilot-sdk";
+import type { SessionEvent, SessionEventType } from "@github/copilot-sdk";
 import { trace, SpanStatusCode } from '../runtime/otel-api.js';
 import { recordSessionCreated, recordSessionClosed, recordSessionError, recordTokenUsage } from '../runtime/otel-metrics.js';
 import { estimateCost } from '../config/models.js';
 import type { EventBus } from '../runtime/event-bus.js';
 import type { UsageEvent } from '../runtime/streaming.js';
+import { StreamingPipeline } from './streaming.js';
 import type { 
   SquadSessionConfig, 
   SquadSession,
@@ -51,11 +53,13 @@ class CopilotSessionAdapter implements SquadSession {
     'usage': 'assistant.usage',
     'reasoning_delta': 'assistant.reasoning_delta',
     'reasoning': 'assistant.reasoning',
+    'streaming_delta': 'assistant.streaming_delta',
     'turn_start': 'assistant.turn_start',
     'turn_end': 'assistant.turn_end',
     'intent': 'assistant.intent',
     'idle': 'session.idle',
     'error': 'session.error',
+    'assistant_error': 'assistant.error',
   };
 
   /** Reverse map: SDK dotted names → Squad short names. */
@@ -63,16 +67,14 @@ class CopilotSessionAdapter implements SquadSession {
     Object.entries(CopilotSessionAdapter.EVENT_MAP).map(([k, v]) => [v, k])
   );
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private readonly inner: any;
-  private readonly unsubscribers = new WeakMap<SquadSessionEventHandler, Map<string, () => void>>();
-  private readonly activeUnsubscribers = new Set<() => void>();
+  private readonly inner: CopilotSession;
+  private readonly dispatcher: StreamingEventDispatcher;
   private readonly onClose?: (sessionId: string) => void;
   private closed = false;
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  constructor(copilotSession: any, onClose?: (sessionId: string) => void) {
+  constructor(copilotSession: CopilotSession, onClose?: (sessionId: string) => void) {
     this.inner = copilotSession;
+    this.dispatcher = new StreamingEventDispatcher(copilotSession);
     this.onClose = onClose;
   }
 
@@ -102,42 +104,34 @@ class CopilotSessionAdapter implements SquadSession {
    * flattens `event.data` onto the top-level object so callers
    * can access fields directly (e.g., `event.inputTokens`).
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private static normalizeEvent(sdkEvent: any): SquadSessionEvent {
+  static normalizeEvent(sdkEvent: SessionEvent): SquadSessionEvent {
     const squadType = CopilotSessionAdapter.REVERSE_EVENT_MAP[sdkEvent.type] ?? sdkEvent.type;
+    const data: Record<string, unknown> = sdkEvent.data ? { ...sdkEvent.data } : {};
+
+    if (
+      (squadType === 'message_delta' || squadType === 'reasoning_delta') &&
+      typeof data['deltaContent'] === 'string'
+    ) {
+      data['delta'] ??= data['deltaContent'];
+      data['content'] ??= data['deltaContent'];
+    }
+
     return {
       type: squadType,
-      ...(sdkEvent.data ?? {}),
+      ...data,
     };
+  }
+
+  static toSdkEventType(eventType: SquadSessionEventType): SessionEventType | string {
+    return CopilotSessionAdapter.EVENT_MAP[eventType] ?? eventType;
   }
 
   on(eventType: SquadSessionEventType, handler: SquadSessionEventHandler): void {
-    const sdkType = CopilotSessionAdapter.EVENT_MAP[eventType] ?? eventType;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const wrappedHandler = (sdkEvent: any) => {
-      handler(CopilotSessionAdapter.normalizeEvent(sdkEvent));
-    };
-    const unsubscribe = this.inner.on(sdkType, wrappedHandler);
-    if (!this.unsubscribers.has(handler)) {
-      this.unsubscribers.set(handler, new Map());
-    }
-    this.unsubscribers.get(handler)!.set(eventType, unsubscribe);
-    this.activeUnsubscribers.add(unsubscribe);
+    this.dispatcher.on(eventType, handler);
   }
 
   off(eventType: SquadSessionEventType, handler: SquadSessionEventHandler): void {
-    const handlerMap = this.unsubscribers.get(handler);
-    if (handlerMap) {
-      const unsubscribe = handlerMap.get(eventType);
-      if (unsubscribe) {
-        unsubscribe();
-        handlerMap.delete(eventType);
-        this.activeUnsubscribers.delete(unsubscribe);
-      }
-      if (handlerMap.size === 0) {
-        this.unsubscribers.delete(handler);
-      }
-    }
+    this.dispatcher.off(eventType, handler);
   }
 
   async close(): Promise<void> {
@@ -156,14 +150,74 @@ class CopilotSessionAdapter implements SquadSession {
   }
 
   releaseListeners(): void {
-    for (const unsubscribe of this.activeUnsubscribers) {
+    this.dispatcher.clear();
+  }
+}
+
+class StreamingEventDispatcher {
+  private readonly subscriptions = new Map<
+    SquadSessionEventType,
+    {
+      handlers: Set<SquadSessionEventHandler>;
+      unsubscribe: () => void;
+    }
+  >();
+
+  constructor(private readonly session: CopilotSession) {}
+
+  on(eventType: SquadSessionEventType, handler: SquadSessionEventHandler): void {
+    let subscription = this.subscriptions.get(eventType);
+
+    if (!subscription) {
+      const handlers = new Set<SquadSessionEventHandler>();
+      const sdkType = CopilotSessionAdapter.toSdkEventType(eventType);
+      const unsubscribe = this.session.on(sdkType as SessionEventType, (sdkEvent) => {
+        const normalizedEvent = CopilotSessionAdapter.normalizeEvent(sdkEvent);
+
+        for (const registeredHandler of handlers) {
+          try {
+            const result = registeredHandler(normalizedEvent);
+            if (result instanceof Promise) {
+              void result.catch(() => {
+                // Downstream handler failures must not break SDK dispatch.
+              });
+            }
+          } catch {
+            // Downstream handler failures must not break SDK dispatch.
+          }
+        }
+      });
+
+      subscription = { handlers, unsubscribe };
+      this.subscriptions.set(eventType, subscription);
+    }
+
+    subscription.handlers.add(handler);
+  }
+
+  off(eventType: SquadSessionEventType, handler: SquadSessionEventHandler): void {
+    const subscription = this.subscriptions.get(eventType);
+    if (!subscription) {
+      return;
+    }
+
+    subscription.handlers.delete(handler);
+    if (subscription.handlers.size === 0) {
+      subscription.unsubscribe();
+      this.subscriptions.delete(eventType);
+    }
+  }
+
+  clear(): void {
+    for (const subscription of this.subscriptions.values()) {
       try {
-        unsubscribe();
+        subscription.unsubscribe();
       } catch {
         // Listener cleanup must not prevent session teardown.
       }
     }
-    this.activeUnsubscribers.clear();
+
+    this.subscriptions.clear();
   }
 }
 
@@ -818,26 +872,27 @@ export class SquadClient {
 
     let model = 'unknown';
 
-    const origOn = session.on.bind(session);
+    const streamPipeline = new StreamingPipeline(session, {
+      onEvent: async (event) => {
+        if (event.type === 'message_delta' && !firstTokenRecorded) {
+          firstTokenRecorded = true;
+          streamSpan.addEvent('first_token');
+        }
 
-    // Wire temporary event listener for stream tracking
-    const streamListener = (event: SquadSessionEvent) => {
-      if (event.type === 'message_delta' && !firstTokenRecorded) {
-        firstTokenRecorded = true;
-        streamSpan.addEvent('first_token');
-      }
-      if (event.type === 'usage') {
-        inputTokens = typeof event['inputTokens'] === 'number' ? event['inputTokens'] : 0;
-        outputTokens = typeof event['outputTokens'] === 'number' ? event['outputTokens'] : 0;
-        model = typeof event['model'] === 'string' ? event['model'] : 'unknown';
-      }
-    };
+        if (event.type === 'reasoning_delta') {
+          streamSpan.addEvent('reasoning_delta');
+        }
 
-    origOn('message_delta', streamListener);
-    origOn('usage', streamListener);
+        if (event.type === 'usage') {
+          inputTokens = typeof event['inputTokens'] === 'number' ? event['inputTokens'] : 0;
+          outputTokens = typeof event['outputTokens'] === 'number' ? event['outputTokens'] : 0;
+          model = typeof event['model'] === 'string' ? event['model'] : 'unknown';
+        }
+      },
+    });
 
     try {
-      await session.sendMessage(options);
+      await streamPipeline.run(() => session.sendMessage(options));
 
       const durationMs = Date.now() - messageStartMs;
       streamSpan.addEvent('last_token');
@@ -868,13 +923,6 @@ export class SquadClient {
     } finally {
       streamSpan.end();
       messageSpan.end();
-      // Clean up listeners
-      try {
-        session.off('message_delta', streamListener);
-        session.off('usage', streamListener);
-      } catch {
-        // session may not support off — ignore
-      }
     }
   }
 

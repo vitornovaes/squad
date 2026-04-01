@@ -19,6 +19,8 @@ export {
 export type {
   SquadSession,
   SquadSessionConfig,
+  SquadSessionEventType,
+  SquadSessionEvent,
   SquadSessionMetadata,
   SquadGetStatusResponse,
   SquadGetAuthStatusResponse,
