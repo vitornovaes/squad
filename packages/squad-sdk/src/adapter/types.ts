@@ -509,6 +509,11 @@ export type SquadToolHandler<TArgs = unknown> = (
 ) => Promise<unknown> | unknown;
 
 /**
+ * Execution scope for a tool invocation.
+ */
+export type SquadToolScope = 'session' | 'global';
+
+/**
  * Zod-like schema interface for type inference.
  * Any object with a toJSONSchema() method is treated as a schema.
  */
@@ -530,6 +535,14 @@ export interface SquadTool<TArgs = unknown> {
   description?: string;
   /** Parameter schema (Zod schema or JSON schema object) */
   parameters?: SquadZodSchema<TArgs> | Record<string, unknown>;
+  /** Optional timeout in milliseconds for this tool invocation */
+  timeoutMs?: number;
+  /** Number of retries to attempt after timeout */
+  retryOnTimeout?: number;
+  /** Permission required before this tool may execute */
+  requiredPermission?: SquadPermissionRequest['kind'];
+  /** Scope this tool is allowed to run within */
+  scope?: SquadToolScope;
   /** Handler function that implements the tool */
   handler: SquadToolHandler<TArgs>;
 }
@@ -758,21 +771,130 @@ export type SquadReasoningEffort = "low" | "medium" | "high" | "xhigh";
  * Session event types emitted by Squad sessions.
  * These events track the session lifecycle and agent activity.
  */
-export type SquadSessionEventType = string;
+export type KnownSquadSessionEventType =
+  | 'message_delta'
+  | 'message'
+  | 'usage'
+  | 'reasoning_delta'
+  | 'reasoning'
+  | 'turn_start'
+  | 'turn_end'
+  | 'intent'
+  | 'idle'
+  | 'error'
+  | 'assistant_error'
+  | 'streaming_delta';
+
+export type SquadSessionEventType = KnownSquadSessionEventType | string;
+
+export interface SquadSessionEventBase {
+  type: SquadSessionEventType;
+  [key: string]: unknown;
+}
+
+export interface SquadMessageDeltaEvent extends SquadSessionEventBase {
+  type: 'message_delta';
+  messageId?: string;
+  deltaContent?: string;
+  delta?: string;
+  content?: string;
+  parentToolCallId?: string;
+}
+
+export interface SquadMessageEvent extends SquadSessionEventBase {
+  type: 'message';
+  messageId?: string;
+  content?: string;
+  outputTokens?: number;
+  interactionId?: string;
+  parentToolCallId?: string;
+}
+
+export interface SquadUsageEvent extends SquadSessionEventBase {
+  type: 'usage';
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  cost?: number;
+  duration?: number;
+  initiator?: string;
+  apiCallId?: string;
+  providerCallId?: string;
+  parentToolCallId?: string;
+  quotaSnapshots?: Record<string, unknown>;
+}
+
+export interface SquadReasoningDeltaEvent extends SquadSessionEventBase {
+  type: 'reasoning_delta';
+  reasoningId?: string;
+  deltaContent?: string;
+  delta?: string;
+  content?: string;
+}
+
+export interface SquadReasoningEvent extends SquadSessionEventBase {
+  type: 'reasoning';
+  reasoningId?: string;
+  reasoningText?: string;
+  encryptedContent?: string;
+  phase?: string;
+}
+
+export interface SquadTurnStartEvent extends SquadSessionEventBase {
+  type: 'turn_start';
+  turnId?: string;
+}
+
+export interface SquadTurnEndEvent extends SquadSessionEventBase {
+  type: 'turn_end';
+  turnId?: string;
+}
+
+export interface SquadIntentEvent extends SquadSessionEventBase {
+  type: 'intent';
+  intent?: string;
+}
+
+export interface SquadIdleEvent extends SquadSessionEventBase {
+  type: 'idle';
+}
+
+export interface SquadErrorEvent extends SquadSessionEventBase {
+  type: 'error' | 'assistant_error';
+  message?: string;
+  code?: string;
+  retryable?: boolean;
+}
+
+export interface SquadStreamingDeltaEvent extends SquadSessionEventBase {
+  type: 'streaming_delta';
+  totalResponseSizeBytes?: number;
+}
 
 /**
  * Session event payload.
  * Generic event structure that can be specialized per event type.
  */
-export interface SquadSessionEvent {
-  type: SquadSessionEventType;
-  [key: string]: unknown;
-}
+export type SquadSessionEvent =
+  | SquadMessageDeltaEvent
+  | SquadMessageEvent
+  | SquadUsageEvent
+  | SquadReasoningDeltaEvent
+  | SquadReasoningEvent
+  | SquadTurnStartEvent
+  | SquadTurnEndEvent
+  | SquadIntentEvent
+  | SquadIdleEvent
+  | SquadErrorEvent
+  | SquadStreamingDeltaEvent
+  | SquadSessionEventBase;
 
 /**
  * Handler for session events.
  */
-export type SquadSessionEventHandler = (event: SquadSessionEvent) => void;
+export type SquadSessionEventHandler = (event: SquadSessionEvent) => void | Promise<void>;
 
 // ============================================================================
 // Client-Level Event Types

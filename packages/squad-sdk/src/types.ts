@@ -52,6 +52,11 @@ export type { ConfigValidationError } from './runtime/config.js';
 // --- Adapter types (adapter/types.ts) ---
 export type { SquadSessionConfig } from './adapter/types.js';
 export type { SquadCustomAgentConfig } from './adapter/types.js';
+export type { SquadSessionEventType } from './adapter/types.js';
+export type { SquadSessionEvent } from './adapter/types.js';
+export type { SquadClientEventType } from './adapter/types.js';
+export type { SquadClientEvent } from './adapter/types.js';
+export type { SquadToolScope } from './adapter/types.js';
 
 // --- Multi-squad types (multi-squad.ts) ---
 export type { SquadEntry } from './multi-squad.js';
